@@ -1,0 +1,32 @@
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Postgres with logical decoding
+        run: |
+          docker compose up -d
+          for i in $(seq 1 40); do docker exec cdc-pg pg_isready -U postgres -d cdc && break; sleep 2; done
+      - name: Tests (decoder, sink, and Postgres integration)
+        run: python -m unittest discover -s tests -v
+      - name: End-to-end through the CLI
+        run: |
+          python -m cdcstream setup --seed-steps 50
+          python -m cdcstream workload --steps 300 --add-column
+          python -m cdcstream run
+          python -m cdcstream verify
+          python -m cdcstream status
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v

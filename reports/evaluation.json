@@ -1,0 +1,57 @@
+{
+  "e1_crashes": {
+    "workload_steps": 4000,
+    "committed_txns": 4018,
+    "rolled_back_txns": 179,
+    "consumer_crashes": 6,
+    "replica_equals_source": true,
+    "rows": {
+      "customers": [
+        315,
+        315
+      ],
+      "orders": [
+        3525,
+        3525
+      ]
+    },
+    "txns_applied_by_sink": 3829,
+    "changes_applied": 5957,
+    "email_column_followed": true
+  },
+  "e2_throughput": {
+    "steps": 15000,
+    "changes": 22525,
+    "txns": 14257,
+    "seconds_to_drain": 471.11,
+    "changes_per_s": 48,
+    "workload_seconds": 205.5,
+    "converged": true
+  },
+  "e3_lag": {
+    "steps_while_down": 6000,
+    "retained_wal_kb_before": 0,
+    "retained_wal_kb_after_outage": 10396,
+    "unconfirmed_kb_after_outage": 10396,
+    "catch_up_seconds": 143.46,
+    "changes_replayed": 8884,
+    "retained_wal_kb_after_catch_up": 0
+  },
+  "e4_slot_lost": {
+    "wal_status_after_outage": "lost",
+    "read_error": "cannot read slot cdc_slot: can no longer get changes from replication slot \"cdc_slot\"\nDETAIL:  This slot has been invali",
+    "recovered_by_resync": true
+  },
+  "e5_streaming": {
+    "changes": 7118,
+    "corrections_after_close": 5607,
+    "windows": 747,
+    "windows_emitted_once": 320,
+    "windows_whose_emitted_value_is_wrong_or_missing": 736,
+    "windows_never_emitted": 433,
+    "revenue_truth": "1987689.02",
+    "revenue_seen_by_emit_once": "1631623.02",
+    "revenue_error_pct": -17.91,
+    "incremental_equals_recompute": true
+  }
+}
