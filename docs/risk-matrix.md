@@ -13,6 +13,6 @@ Likelihood / impact are my judgement for a deployment of this design on a real d
 | R7 | **TOASTed columns omitted in an UPDATE** for a row the replica never saw | L | M | Detected, rolls back, asks for `resync` | Mitigated |
 | R8 | **Snapshot/slot ordering mistake** creates a gap | L | H | Slot first, then REPEATABLE READ copy; overlap replayed idempotently; tested | Mitigated |
 | R9 | **Evaluation reads as a CDC benchmark or as proof for the aggregate's -17.9%** | M | L | README states both are properties of this workload | Documented |
-| R10 | **A flaky integration test was weakened after the fact** | L | L | Disclosed in the README; original assertion passed 4 of 4 later runs | Documented |
+| R10 | **`lag_bytes` overstates what is left to deliver** (it counts catalog-only WAL, e.g. auto-ANALYZE, that is never decoded; found as a flaky test) | M | L | Test asserts the real property (nothing decodable pending; `confirmed_flush_lsn` reached the last decoded commit); a deterministic test provokes the cause; README says it. Do not alert on `lag_bytes == 0` | `test_lag_counts_wal_the_consumer_will_never_receive`, `pg_waldump` of one occurrence | Documented |
 | R11 | **Personal data in a replica**: a real CDC copy duplicates PII to another store | M | H | Synthetic data only | Open: retention, masking and access control for a real replica |
 | R12 | **Replica is writable**: a manual write makes it diverge | L | M | Read-only by convention; `verify` reports `extra`/`different` | Documented |

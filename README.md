@@ -33,7 +33,7 @@ All against a real Postgres 16 with logical decoding in Docker; the only simulat
 | **A lost slot** (`max_slot_wal_keep_size = 32MB` and more WAL than that written while the consumer was down) | `wal_status = lost`; reading fails with "can no longer get changes from replication slot"; `resync` (new slot, re-snapshot, replay) restores equality |
 | **Retraction vs emit-once aggregate** (7,118 changes, 747 windows) | The incremental aggregate equals a batch recompute. An append-only job emitting each window once at the watermark (10 min lateness) would have published a wrong or missing value for **736 of 747 windows** (433 never published), total revenue 1,631,623 vs 1,987,689 (**-17.9%**) |
 
-The test suite has 35 tests (decoder, sink, and Postgres integration); the 5 integration tests skip, loudly, when no Postgres with logical decoding is reachable.
+The test suite has 36 tests (decoder, sink, and Postgres integration); the 6 integration tests skip, loudly, when no Postgres with logical decoding is reachable.
 
 ## What this does NOT prove
 
@@ -43,7 +43,7 @@ The test suite has 35 tests (decoder, sink, and Postgres integration); the 5 int
 * **One consumer, one slot, two tables, one source database.** No parallel consumers (per-key ordering across partitions), no schema registry, no heartbeat for idle slots, no soft-delete or history tables, no exactly-once to an external system without transactions.
 * **Crash points are the ones I injected** (after commit before confirm; inside a transaction). I did not inject a crash in the source, network partitions or disk-full on the replica.
 * **One run per experiment**, single machine; the workload is seeded, so it repeats, but the timings do not.
-* **One integration test (`test_lag_is_visible_and_drains`) failed once in a full run and then passed in 4 of 4 later runs with the original assertion.** I could not reproduce it. It asserted the lag was *exactly* 0 bytes after draining; `lag_bytes` counts all WAL after the confirmed position and the server writes some on its own. It now asserts that nothing is pending and that the lag fell below a tenth of its earlier value. That is a weaker check chosen after the fact, and I am saying so.
+* **One integration test (`test_lag_is_visible_and_drains`) failed once in a full run; I could not reproduce it then and weakened its assertion. I have now reproduced it and found the cause.** `lag_bytes` counts all WAL after `confirmed_flush_lsn`; after a burst of inserts, autovacuum's auto-ANALYZE writes catalog WAL (`pg_class`, `pg_statistic`) that logical decoding never emits. It can land after the last decoded commit, so there is nothing to apply, the confirmed position cannot advance, and the lag does **not** fall even if you wait. In 5 loose iterations I saw it once (51,608 bytes with 0 transactions pending, larger than the initial 47,416, so **the earlier weakened assertion would have failed too**); `pg_waldump` showed the range was writes to `pg_class`, `pg_statistic` and its index. The test now asserts the real consumer property (nothing decodable pending, and `confirmed_flush_lsn` reached the last decoded commit), and a new test, `test_lag_counts_wal_the_consumer_will_never_receive`, triggers the cause with `ANALYZE`. Limit: I did not do 25 + 25 full runs (the machine was slow) and did not measure how often the event happens.
 
 ## Run it
 
@@ -57,7 +57,7 @@ python -m cdcstream verify                 # row-by-row diff + aggregate vs reco
 python -m cdcstream status                 # slot lag and retained WAL
 python -m cdcstream resync                 # after a lost slot
 python -m cdcstream evaluate               # regenerates reports/evaluation.md (~20 minutes)
-python -m unittest discover -s tests       # 35 tests (~3 minutes with Postgres up)
+python -m unittest discover -s tests       # 36 tests (~3 minutes with Postgres up)
 docker compose down -v
 ```
 

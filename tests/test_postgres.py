@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from cdcstream.cli import DSN, TABLES
+from cdcstream.events import lsn_to_int
 from cdcstream.pipeline import Crash, Faults, recompute_aggregate, run, snapshot
 from cdcstream.sink import DuckSink
 from cdcstream.source import PgSource
@@ -114,17 +115,42 @@ class PostgresCdc(unittest.TestCase):
         sink.close()
         w.close()
 
+    def _confirmed(self) -> int:
+        """The slot's confirmed_flush_lsn as an integer: what the consumer has acknowledged."""
+        r = self.con.execute("SELECT confirmed_flush_lsn FROM pg_replication_slots WHERE slot_name = 'cdc_test_slot'").fetchone()
+        return lsn_to_int(r[0])
+
     def test_lag_is_visible_and_drains(self):
+        """What 'drained' means: every transaction the slot can decode has been applied AND acknowledged.
+
+        It is NOT 'lag_bytes() == 0', and not 'lag_bytes() shrinks below a fraction of its old value' either: lag_bytes counts all
+        WAL after confirmed_flush_lsn, including catalog-only WAL that logical decoding never emits (autovacuum's auto-ANALYZE
+        writes pg_class/pg_statistic after a burst of inserts). That WAL can land after the last decoded commit and then
+        nothing ever moves confirmed_flush_lsn past it. See test_lag_counts_wal_the_consumer_will_never_receive."""
         for i in range(200):
             self.con.execute("INSERT INTO customers VALUES (%s, 'x', 'SMB')", (i + 1,))
         before = self.src.lag_bytes()
         self.assertGreater(before, 0)
+        last_commit = self.src.peek(1000)[-1].commit_lsn
+        self.assertGreater(last_commit, self._confirmed(), "the slot should hold something to deliver")
         run(self.src, self.sink)
-        after = self.src.lag_bytes()
-        # Nothing of ours is pending. `lag_bytes` counts ALL WAL after the confirmed position, and the server keeps writing
-        # a little on its own (checkpoints, running-transaction records), so "exactly 0" is not a property of the consumer.
         self.assertEqual(self.src.peek(), [], "transactions still pending after run()")
-        self.assertLess(after, max(before // 10, 1), f"lag did not drain: {before} B -> {after} B")
+        self.assertGreaterEqual(self._confirmed(), last_commit, "run() did not acknowledge the last decoded commit")
+
+    def test_lag_counts_wal_the_consumer_will_never_receive(self):
+        """Deterministic version of the race that made the old 'lag == 0' assertion fail once: after the consumer is fully
+        caught up, ANALYZE (what autovacuum does on its own after a burst of inserts) writes catalog WAL. Nothing is decodable,
+        nothing is pending, the confirmed position cannot move, and lag_bytes stays above zero."""
+        for i in range(50):
+            self.con.execute("INSERT INTO customers VALUES (%s, 'x', 'SMB')", (i + 1,))
+        run(self.src, self.sink)
+        self.assertEqual(self.src.peek(), [])
+        confirmed = self._confirmed()
+        self.con.execute("ANALYZE customers")
+        self.assertEqual(self.src.peek(), [], "catalog-only WAL must not show up as a transaction to apply")
+        self.assertGreater(self.src.lag_bytes(), 0, "lag_bytes counts WAL that will never be delivered")
+        run(self.src, self.sink)
+        self.assertEqual(self._confirmed(), confirmed, "nothing decodable, so the confirmed position cannot advance")
 
 
 if __name__ == "__main__":

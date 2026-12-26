@@ -18,7 +18,7 @@ El consumidor **lee** los cambios del slot de replicación (`peek`), los **aplic
 
 ## Lo que esto NO demuestra
 
-**48 cambios/s no es una afirmación sobre CDC**: es un portátil, Python y SQL fila a fila; no medí qué parte domina. **El −17,9 % es una propiedad de esta carga**: el generador actualiza pedidos antiguos al azar, así que la mayoría de los cambios caen en ventanas ya cerradas (5.607 de 7.118); lo que se demuestra es el mecanismo, no la cifra. `test_decoding` es un plugin de pruebas (producción usa `pgoutput` o `wal2json`, normalmente con Debezium); no probé Debezium ni Kafka. Un consumidor, un slot, dos tablas. Las caídas son las que inyecté. Una prueba de integración falló una vez en la suite completa y luego pasó 4 de 4 veces con la aserción original; no pude reproducirla, y cambié su aserción (de "retraso exactamente 0 bytes" a "nada pendiente y retraso menor a una décima parte"): es un chequeo más débil elegido después, y lo digo.
+**48 cambios/s no es una afirmación sobre CDC**: es un portátil, Python y SQL fila a fila; no medí qué parte domina. **El −17,9 % es una propiedad de esta carga**: el generador actualiza pedidos antiguos al azar, así que la mayoría de los cambios caen en ventanas ya cerradas (5.607 de 7.118); lo que se demuestra es el mecanismo, no la cifra. `test_decoding` es un plugin de pruebas (producción usa `pgoutput` o `wal2json`, normalmente con Debezium); no probé Debezium ni Kafka. Un consumidor, un slot, dos tablas. Las caídas son las que inyecté. Una prueba de integración (`test_lag_is_visible_and_drains`) falló una vez en la suite completa; en su momento no pude reproducirla y debilité la aserción. **Ahora sí la reproduje y encontré la causa:** `lag_bytes` cuenta todo el WAL posterior a `confirmed_flush_lsn`, y tras una ráfaga de inserts el auto-ANALYZE de autovacuum escribe WAL de catálogo (`pg_class`, `pg_statistic`) que la decodificación lógica nunca emite. Ese WAL puede caer después del último commit decodificado; no hay nada que aplicar, la posición confirmada no puede avanzar y el retraso **no baja aunque se espere**. Con 5 iteraciones sueltas lo vi una vez (51.608 bytes con 0 transacciones pendientes, más que los 47.416 iniciales, así que **la aserción debilitada anterior también habría fallado**); `pg_waldump` mostró que el tramo eran escrituras en `pg_class`, `pg_statistic` y su índice. La prueba ahora afirma la propiedad real del consumidor (no queda nada decodificable pendiente y `confirmed_flush_lsn` alcanzó el último commit decodificado) y una prueba nueva, `test_lag_counts_wal_the_consumer_will_never_receive`, provoca la causa con `ANALYZE`. Límite: no hice 25 + 25 corridas completas (la máquina iba lenta) y no medí la frecuencia real del evento.
 
 **Advertencia:** un slot que nadie consume hace que Postgres retenga WAL hasta llenar el disco; al terminar, detén el consumidor y borra el slot (`docker compose down -v`).
 
@@ -28,6 +28,6 @@ El consumidor **lee** los cambios del slot de replicación (`peek`), los **aplic
 docker compose up -d
 python -m cdcstream setup && python -m cdcstream workload --steps 500 --add-column
 python -m cdcstream run && python -m cdcstream verify
-python -m unittest discover -s tests      # 35 pruebas
+python -m unittest discover -s tests      # 36 pruebas
 docker compose down -v
 ```
