@@ -121,7 +121,7 @@ class DuckSink:
         spec = self.specs.get(ch.table)
         if spec is None:
             raise ApplyError(f"change for unknown table {ch.table!r}")
-        self._evolve(spec, ch)
+        self.add_missing_columns(spec, list(ch.row) + list(ch.unchanged), ch.types)
         pk = spec.pk
         old = None
         want_old = self.agg is not None and ch.table == self.agg.table
@@ -153,13 +153,13 @@ class DuckSink:
         if want_old:
             self._aggregate(old, new)
 
-    def _evolve(self, spec: TableSpec, ch: Change) -> None:
+    def add_missing_columns(self, spec: TableSpec, cols: list[str], types: dict[str, str]) -> None:
         if spec.name not in self._cols:
             self._cols[spec.name] = {r[0] for r in self.con.execute(f"SELECT column_name FROM information_schema.columns WHERE table_name = '{spec.name}'").fetchall()}
         have = self._cols[spec.name]
-        for col in list(ch.row) + list(ch.unchanged):
+        for col in cols:
             if col not in have:
-                typ = PG_TO_DUCK.get(ch.types.get(col, "text"), "VARCHAR")
+                typ = PG_TO_DUCK.get(types.get(col, "text"), "VARCHAR")
                 self.con.execute(f"ALTER TABLE {spec.name} ADD COLUMN {col} {typ}")
                 have.add(col)
 

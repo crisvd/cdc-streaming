@@ -86,6 +86,17 @@ class PostgresCdc(unittest.TestCase):
         self.assertTrue(all(d.ok for d in diffs))
         self.assertEqual(self.sink.aggregate(), recompute_aggregate(self.sink))
 
+    def test_snapshot_after_a_column_was_added_at_the_source(self):
+        self.con.execute("INSERT INTO customers VALUES (1, 'Ana', 'SMB')")
+        run(self.src, self.sink)
+        self.con.execute("ALTER TABLE customers ADD COLUMN email text")
+        self.con.execute("UPDATE customers SET email = 'a@x.test' WHERE id = 1")
+        self.src.drop_slot()            # the slot is lost with the change still in it
+        self.src.create_slot()
+        snapshot(DSN, self.sink, TABLES)
+        self.assertEqual(self.sink.rows("customers")[0]["email"], "a@x.test")
+        self.assertTrue(all(d.ok for d in verify_against_postgres(DSN, self.sink, TABLES)))
+
     def test_workload_with_crashes_converges(self):
         w = Workload(DSN, seed=3)
         w.customers, w.orders = [], []

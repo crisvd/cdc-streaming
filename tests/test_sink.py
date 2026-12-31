@@ -3,11 +3,12 @@ import os
 import random
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from cdcstream.events import Change, Txn
-from cdcstream.pipeline import Crash, Faults, recompute_aggregate, run
+from cdcstream.pipeline import Crash, Faults, quarantine_next, recompute_aggregate, run, snapshot
 from cdcstream.sink import ApplyError, DuckSink
 from cdcstream.source import FakeSource
 
@@ -170,6 +171,67 @@ class Idempotence(unittest.TestCase):
         s.apply(Txn(2, 200, [ins("orders", **order(1))]))
         self.assertEqual(len(s.rows("orders")), 1)
         self.assertEqual(s.con.execute("SELECT count(*) FROM _cdc_dlq").fetchone()[0], 1)
+
+    def test_quarantine_next_applies_the_healthy_ones_and_records_only_the_first_that_fails(self):
+        src, s = FakeSource(txns([ins("orders", **order(1))], [Change("payments", "I", {"id": 1})], [ins("orders", **order(2))])), DuckSink()
+        self.assertEqual(quarantine_next(src, s, "not replicated").commit_lsn, 200)
+        self.assertEqual(src.confirmed, 200)
+        run(src, s)
+        self.assertEqual([r["id"] for r in s.rows("orders")], [1, 2])
+        self.assertIn("not replicated", s.con.execute("SELECT reason FROM _cdc_dlq").fetchone()[0])
+        self.assertIsNone(quarantine_next(src, s, "nothing left"))
+
+
+class FakePg:
+    """Just enough of a psycopg connection for snapshot(): the column list and the rows of each table."""
+    def __init__(self, tables):
+        self.tables = tables
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        if "pg_attribute" in sql:
+            return list(self.tables[params[0]][0].items())
+        table = sql.split()[-1]
+        if table in self.tables:
+            columns, rows = self.tables[table]
+            cur = mock.MagicMock(description=[mock.Mock() for _ in columns])
+            for d, name in zip(cur.description, columns):
+                d.name = name
+            cur.__iter__.return_value = iter(rows)
+            return cur
+
+
+class Snapshot(unittest.TestCase):
+    ORDERS = ({"id": "bigint", "customer_id": "integer", "status": "text", "amount": "numeric", "order_ts": "timestamp without time zone", "note": "text"},
+              [(1, 1, "paid", Decimal("10.00"), T0, None)])
+
+    def replica(self):
+        s = DuckSink()
+        s.apply(Txn(1, 100, [ins("customers", id=1, name="Ana", segment="SMB"), ins("orders", **order(1))]))
+        return s
+
+    def test_a_column_added_while_the_slot_was_lost_is_added_to_the_replica(self):
+        s = self.replica()
+        pg = FakePg({"customers": ({"id": "integer", "name": "text", "segment": "text", "email": "text"}, [(1, "Ana", "SMB", "a@x.test")]),
+                     "orders": self.ORDERS})
+        with mock.patch("psycopg.connect", return_value=pg):
+            self.assertEqual(snapshot("", s, ["customers", "orders"]), 2)
+        self.assertEqual(s.rows("customers"), [{"id": 1, "name": "Ana", "segment": "SMB", "email": "a@x.test"}])
+        self.assertEqual(s.aggregate(), recompute_aggregate(s))
+
+    def test_a_snapshot_that_fails_leaves_the_old_replica_in_place(self):
+        s = self.replica()
+        before = state(s)
+        pg = FakePg({"customers": ({"id": "integer", "name": "text", "segment": "text", "email": "text"}, [(1, "Bo", "SMB", None), ("not a number", "x", "y", None)]),
+                     "orders": self.ORDERS})
+        with mock.patch("psycopg.connect", return_value=pg), self.assertRaises(Exception):
+            snapshot("", s, ["customers", "orders"])
+        self.assertEqual(state(s), before)
 
 
 class Aggregate(unittest.TestCase):

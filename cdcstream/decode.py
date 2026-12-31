@@ -52,10 +52,13 @@ def _cast(raw: str, quoted: bool, typ: str) -> Any:
         return None
     base = typ.split("(")[0].strip()
     if quoted:
-        if base in ("date",):
-            return date.fromisoformat(raw)
-        if base.startswith("timestamp"):
-            return datetime.fromisoformat(raw)
+        try:
+            if base in ("date",):
+                return date.fromisoformat(raw)
+            if base.startswith("timestamp"):
+                return datetime.fromisoformat(raw)
+        except ValueError as e:       # 'infinity', BC dates: valid in Postgres, not representable in Python
+            raise DecodeError(f"unsupported {base} value {raw!r}") from e
         return raw
     if base in ("integer", "bigint", "smallint"):
         return int(raw)

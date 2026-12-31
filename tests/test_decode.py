@@ -50,6 +50,12 @@ class Decode(unittest.TestCase):
             with self.assertRaises(DecodeError):
                 parse_change(bad)
 
+    def test_values_and_statements_it_does_not_support_are_decode_errors(self):
+        for bad in ("table public.t: INSERT: ts[timestamp without time zone]:'infinity'", "table public.t: INSERT: d[date]:'0044-03-15 BC'",
+                    "table public.t: INSERT: a[text[]]:'{x,y}'", "table public.t: TRUNCATE: (no-flags)"):
+            with self.subTest(bad), self.assertRaises(DecodeError):
+                parse_change(bad)
+
     def test_parse_columns_booleans_and_floats(self):
         cols, _ = parse_columns("a[boolean]:true b[boolean]:false c[double precision]:1.5 d[smallint]:-3")
         self.assertEqual(cols, {"a": True, "b": False, "c": 1.5, "d": -3})

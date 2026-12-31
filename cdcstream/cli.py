@@ -5,7 +5,7 @@ import os
 import sys
 import time
 
-from .pipeline import rebuild_aggregate, recompute_aggregate, run, snapshot
+from .pipeline import quarantine_next, recompute_aggregate, run, snapshot
 from .sink import DuckSink
 from .source import PgSource
 from .verify import verify_against_postgres
@@ -48,6 +48,8 @@ def main(argv=None) -> int:
     sub.add_parser("verify")
     sub.add_parser("status")
     sub.add_parser("resync", help="drop and recreate the slot, re-snapshot (after a lost slot)")
+    q = sub.add_parser("quarantine", help="record the transaction the consumer stops on and move past it (its changes are lost to the replica)")
+    q.add_argument("--reason", required=True)
     e = sub.add_parser("evaluate"); e.add_argument("--report", default="reports/evaluation.md")
     a = p.parse_args(argv)
 
@@ -95,6 +97,9 @@ def main(argv=None) -> int:
         point = src.create_slot()
         n = snapshot(DSN, sink, TABLES)
         print(f"new slot at LSN {point}; replica re-snapshotted ({n} rows). Now run `run` and `verify`.")
+    elif a.cmd == "quarantine":
+        t = quarantine_next(PgSource(DSN), _sink(), a.reason)
+        print(f"transaction {t.xid} recorded in _cdc_dlq and skipped" if t else "no failing transaction in the next batch: nothing quarantined")
     elif a.cmd == "evaluate":
         from .evaluate import evaluate
         evaluate(a.report)
